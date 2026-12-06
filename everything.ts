@@ -1,4 +1,4 @@
-import { SolidityScanMCPServer } from "./server-core.js";
+import { SolidityScanMCPServer, type SolidityScanServerOptions } from "./server-core.js";
 
 type MCPServerInstance = ReturnType<SolidityScanMCPServer["getServer"]>;
 
@@ -13,8 +13,8 @@ export type ServerBundle = {
   resolverContext: ResolverContext;
 };
 
-export function createServer(): ServerBundle {
-  const mcpServer = new SolidityScanMCPServer();
+export function createServer(options: SolidityScanServerOptions = {}): ServerBundle {
+  const mcpServer = new SolidityScanMCPServer(options);
   const resolverContext: ResolverContext = {};
 
   mcpServer.setApiKeyResolver((context) => {

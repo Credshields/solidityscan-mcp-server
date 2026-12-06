@@ -22,6 +22,10 @@ const corsOptions = {
         "Last-Event-ID",
     ],
 };
+// Filesystem tools are only exposed when the HTTP server is reachable from this machine alone.
+function isLoopbackHost(host) {
+    return host === "localhost" || host === "::1" || host.startsWith("127.");
+}
 export class SolidityScanMCPHTTPServer {
     port;
     host;
@@ -78,7 +82,7 @@ export class SolidityScanMCPHTTPServer {
                 this.sendJsonRpcError(res, 400, -32000, "Bad Request: No valid session ID provided", req?.body?.id);
                 return;
             }
-            const bundle = createServer();
+            const bundle = createServer({ allowLocalFileTools: isLoopbackHost(this.host) });
             if (headerApiKey) {
                 bundle.resolverContext.apiKey = headerApiKey;
                 this.attachAuth(augmentedReq, headerApiKey);
@@ -258,7 +262,8 @@ const isDirectRun = process.argv[1] && pathToFileURL(process.argv[1]).href === i
 if (isDirectRun) {
     console.error("Starting Streamable HTTP server...");
     const port = Number(process.env.PORT || process.env.SOLIDITYSCAN_MCP_PORT || 8080);
-    const server = new SolidityScanMCPHTTPServer(port);
+    const host = process.env.HOST || process.env.SOLIDITYSCAN_MCP_HOST || "0.0.0.0";
+    const server = new SolidityScanMCPHTTPServer(port, host);
     server
         .start()
         .then((resolvedPort) => {

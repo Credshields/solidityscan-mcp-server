@@ -1,6 +1,6 @@
 import { SolidityScanMCPServer } from "./server-core.js";
-export function createServer() {
-    const mcpServer = new SolidityScanMCPServer();
+export function createServer(options = {}) {
+    const mcpServer = new SolidityScanMCPServer(options);
     const resolverContext = {};
     mcpServer.setApiKeyResolver((context) => {
         if (resolverContext.apiKey) {

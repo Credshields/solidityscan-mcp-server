@@ -3,8 +3,8 @@ import { CallToolRequestSchema, ListToolsRequestSchema, } from "@modelcontextpro
 import { z } from "zod";
 import * as solidityscan from "solidityscan";
 import * as fs from "fs/promises";
-import * as path from "path";
-import { tmpdir } from "os";
+import archiver from "archiver";
+import { getUploadPresignedUrl, initializeWebSocket, uploadToS3 } from "solidityscan/dist/src/utils.js";
 const originalConsoleError = console.error.bind(console);
 console.log = (...args) => {
     originalConsoleError(...args);
@@ -63,14 +63,17 @@ const ScanAndGetReportPDFSchema = z.object({
         .optional()
         .describe("SolidityScan API token (optional if set in environment or headers)"),
 });
+const LOCAL_FILE_TOOLS = new Set(["scan_local_directory"]);
 export class SolidityScanMCPServer {
     server;
     platformChainCache;
     apiKeyResolver;
-    constructor() {
+    allowLocalFileTools;
+    constructor(options = {}) {
+        this.allowLocalFileTools = options.allowLocalFileTools ?? true;
         this.server = new Server({
             name: "solidityscan-mcp-server",
-            version: "1.0.0",
+            version: "1.1.0",
         }, {
             capabilities: {
                 tools: {},
@@ -95,171 +98,174 @@ export class SolidityScanMCPServer {
             const platformChain = await this.loadPlatformChain();
             const platformEnum = platformChain.platforms;
             const chainEnum = platformChain.chains;
+            const tools = [
+                {
+                    name: "scan_contract",
+                    description: "Scan a deployed smart contract by address for security vulnerabilities",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            contractAddress: {
+                                type: "string",
+                                description: "The deployed contract address to scan",
+                            },
+                            chain: {
+                                type: "string",
+                                description: "Chain name supported for the selected platform (from get_supported_platforms_chains).",
+                                enum: chainEnum,
+                            },
+                            platform: {
+                                type: "string",
+                                description: "Explorer/platform name (from get_supported_platforms_chains).",
+                                enum: platformEnum,
+                            },
+                            apiToken: {
+                                type: "string",
+                                description: "SolidityScan API token (optional if set in headers or environment)",
+                            },
+                        },
+                        required: ["contractAddress", "chain"],
+                    },
+                },
+                {
+                    name: "scan_and_get_report_pdf",
+                    description: "Scan a deployed contract, then generate and return a PDF report (basic scaffold)",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            contractAddress: {
+                                type: "string",
+                                description: "The deployed contract address to scan",
+                            },
+                            chain: {
+                                type: "string",
+                                description: "Chain name supported for the selected platform (from get_supported_platforms_chains).",
+                                enum: chainEnum,
+                            },
+                            platform: {
+                                type: "string",
+                                description: "Explorer/platform name (from get_supported_platforms_chains).",
+                                enum: platformEnum,
+                            },
+                            reportOptions: {
+                                type: "object",
+                                description: "Optional report generation options to forward to the SDK",
+                            },
+                            apiToken: {
+                                type: "string",
+                                description: "SolidityScan API token",
+                            },
+                        },
+                        required: ["contractAddress", "chain"],
+                    },
+                },
+                {
+                    name: "get_supported_platforms_chains",
+                    description: "Return supported platforms and their chains (names mapped to IDs) derived from platform-chain.json",
+                    inputSchema: {
+                        type: "object",
+                        properties: {},
+                        required: [],
+                    },
+                },
+                {
+                    name: "scan_project",
+                    description: "Scan a Git repository project for security vulnerabilities",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            provider: {
+                                type: "string",
+                                description: "Git provider (e.g., github, gitlab)",
+                            },
+                            projectUrl: {
+                                type: "string",
+                                description: "Full URL to the git repository",
+                            },
+                            projectName: {
+                                type: "string",
+                                description: "Name for the project scan",
+                            },
+                            projectBranch: {
+                                type: "string",
+                                description: "Branch to scan",
+                                default: "main",
+                            },
+                            recurScans: {
+                                type: "boolean",
+                                description: "Enable recurring scans",
+                                default: false,
+                            },
+                            skipFilePaths: {
+                                type: "array",
+                                items: { type: "string" },
+                                description: "File paths to skip during scanning",
+                                default: [],
+                            },
+                            apiToken: {
+                                type: "string",
+                                description: "SolidityScan API token",
+                            },
+                        },
+                        required: ["provider", "projectUrl", "projectName"],
+                    },
+                },
+                {
+                    name: "scan_local_directory",
+                    description: "Scan a local directory containing Solidity files",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            directoryPath: {
+                                type: "string",
+                                description: "Path to local directory containing Solidity files",
+                            },
+                            projectName: {
+                                type: "string",
+                                description: "Name for the local project scan",
+                                default: "LocalScan",
+                            },
+                            apiToken: {
+                                type: "string",
+                                description: "SolidityScan API token",
+                            },
+                        },
+                        required: ["directoryPath"],
+                    },
+                },
+                {
+                    name: "scan_file_content",
+                    description: "Scan Solidity source code content directly",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            fileContent: {
+                                type: "string",
+                                description: "Raw Solidity contract source code to scan",
+                            },
+                            fileName: {
+                                type: "string",
+                                description: "Name for the contract file",
+                                default: "Contract.sol",
+                            },
+                            projectName: {
+                                type: "string",
+                                description: "Name for the scan project",
+                                default: "InlineScan",
+                            },
+                            apiToken: {
+                                type: "string",
+                                description: "SolidityScan API token",
+                            },
+                        },
+                        required: ["fileContent"],
+                    },
+                },
+            ];
             return {
-                tools: [
-                    {
-                        name: "scan_contract",
-                        description: "Scan a deployed smart contract by address for security vulnerabilities",
-                        inputSchema: {
-                            type: "object",
-                            properties: {
-                                contractAddress: {
-                                    type: "string",
-                                    description: "The deployed contract address to scan",
-                                },
-                                chain: {
-                                    type: "string",
-                                    description: "Chain name supported for the selected platform (from get_supported_platforms_chains).",
-                                    enum: chainEnum,
-                                },
-                                platform: {
-                                    type: "string",
-                                    description: "Explorer/platform name (from get_supported_platforms_chains).",
-                                    enum: platformEnum,
-                                },
-                                apiToken: {
-                                    type: "string",
-                                    description: "SolidityScan API token (optional if set in headers or environment)",
-                                },
-                            },
-                            required: ["contractAddress", "chain"],
-                        },
-                    },
-                    {
-                        name: "scan_and_get_report_pdf",
-                        description: "Scan a deployed contract, then generate and return a PDF report (basic scaffold)",
-                        inputSchema: {
-                            type: "object",
-                            properties: {
-                                contractAddress: {
-                                    type: "string",
-                                    description: "The deployed contract address to scan",
-                                },
-                                chain: {
-                                    type: "string",
-                                    description: "Chain name supported for the selected platform (from get_supported_platforms_chains).",
-                                    enum: chainEnum,
-                                },
-                                platform: {
-                                    type: "string",
-                                    description: "Explorer/platform name (from get_supported_platforms_chains).",
-                                    enum: platformEnum,
-                                },
-                                reportOptions: {
-                                    type: "object",
-                                    description: "Optional report generation options to forward to the SDK",
-                                },
-                                apiToken: {
-                                    type: "string",
-                                    description: "SolidityScan API token",
-                                },
-                            },
-                            required: ["contractAddress", "chain"],
-                        },
-                    },
-                    {
-                        name: "get_supported_platforms_chains",
-                        description: "Return supported platforms and their chains (names mapped to IDs) derived from platform-chain.json",
-                        inputSchema: {
-                            type: "object",
-                            properties: {},
-                            required: [],
-                        },
-                    },
-                    {
-                        name: "scan_project",
-                        description: "Scan a Git repository project for security vulnerabilities",
-                        inputSchema: {
-                            type: "object",
-                            properties: {
-                                provider: {
-                                    type: "string",
-                                    description: "Git provider (e.g., github, gitlab)",
-                                },
-                                projectUrl: {
-                                    type: "string",
-                                    description: "Full URL to the git repository",
-                                },
-                                projectName: {
-                                    type: "string",
-                                    description: "Name for the project scan",
-                                },
-                                projectBranch: {
-                                    type: "string",
-                                    description: "Branch to scan",
-                                    default: "main",
-                                },
-                                recurScans: {
-                                    type: "boolean",
-                                    description: "Enable recurring scans",
-                                    default: false,
-                                },
-                                skipFilePaths: {
-                                    type: "array",
-                                    items: { type: "string" },
-                                    description: "File paths to skip during scanning",
-                                    default: [],
-                                },
-                                apiToken: {
-                                    type: "string",
-                                    description: "SolidityScan API token",
-                                },
-                            },
-                            required: ["provider", "projectUrl", "projectName"],
-                        },
-                    },
-                    {
-                        name: "scan_local_directory",
-                        description: "Scan a local directory containing Solidity files",
-                        inputSchema: {
-                            type: "object",
-                            properties: {
-                                directoryPath: {
-                                    type: "string",
-                                    description: "Path to local directory containing Solidity files",
-                                },
-                                projectName: {
-                                    type: "string",
-                                    description: "Name for the local project scan",
-                                    default: "LocalScan",
-                                },
-                                apiToken: {
-                                    type: "string",
-                                    description: "SolidityScan API token",
-                                },
-                            },
-                            required: ["directoryPath"],
-                        },
-                    },
-                    {
-                        name: "scan_file_content",
-                        description: "Scan Solidity source code content directly",
-                        inputSchema: {
-                            type: "object",
-                            properties: {
-                                fileContent: {
-                                    type: "string",
-                                    description: "Raw Solidity contract source code to scan",
-                                },
-                                fileName: {
-                                    type: "string",
-                                    description: "Name for the contract file",
-                                    default: "Contract.sol",
-                                },
-                                projectName: {
-                                    type: "string",
-                                    description: "Name for the scan project",
-                                    default: "InlineScan",
-                                },
-                                apiToken: {
-                                    type: "string",
-                                    description: "SolidityScan API token",
-                                },
-                            },
-                            required: ["fileContent"],
-                        },
-                    },
-                ],
+                tools: this.allowLocalFileTools
+                    ? tools
+                    : tools.filter((tool) => !LOCAL_FILE_TOOLS.has(tool.name)),
             };
         });
         this.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -273,6 +279,9 @@ export class SolidityScanMCPServer {
                 args.apiToken = contextApiKey;
             }
             try {
+                if (!this.allowLocalFileTools && LOCAL_FILE_TOOLS.has(name)) {
+                    throw new Error(`Tool ${name} is only available when the server runs locally`);
+                }
                 switch (name) {
                     case "scan_contract":
                         return await this.scanContract(args);
@@ -507,29 +516,47 @@ export class SolidityScanMCPServer {
     async scanFileContent(args) {
         const { fileContent, fileName, projectName, apiToken } = ScanFileContentSchema.parse(args);
         const token = this.getApiToken(apiToken);
-        const tempDir = await fs.mkdtemp(path.join(tmpdir(), "solidityscan-"));
-        const tempFilePath = path.join(tempDir, fileName);
-        try {
-            await fs.writeFile(tempFilePath, fileContent);
-            const results = await solidityscan.analyseProject(tempDir, token, projectName);
-            return {
-                content: [
-                    {
-                        type: "text",
-                        text: `# File Content Scan Results\n\n**File:** ${fileName}\n**Project Name:** ${projectName}\n\n## Scan Results:\n\n\`\`\`json\n${JSON.stringify(results, null, 2)}\n\`\`\``,
-                    },
-                ],
-            };
+        // fileName is only used as the entry name inside the zip; keep it a plain .sol name.
+        if (!/^[\w.-]+\.sol$/.test(fileName)) {
+            throw new Error("fileName must be a plain .sol file name, e.g. Contract.sol");
         }
-        finally {
-            try {
-                await fs.unlink(tempFilePath);
-                await fs.rmdir(tempDir);
-            }
-            catch {
-                // ignore cleanup errors
-            }
+        // Build the zip entirely in memory: user content never touches the server's disk.
+        const zip = await zipInMemory(fileName, fileContent);
+        const uploadUrl = await getUploadPresignedUrl("project.zip", token);
+        if (!uploadUrl) {
+            throw new Error("Failed to get upload URL from SolidityScan");
         }
+        if (!(await uploadToS3(zip, uploadUrl))) {
+            throw new Error("Failed to upload contract to SolidityScan");
+        }
+        const results = await initializeWebSocket(token, {
+            type: "private_project_scan_initiate",
+            body: {
+                file_urls: [uploadUrl],
+                project_name: projectName,
+                project_visibility: "public",
+                project_type: "new",
+            },
+        }, false);
+        return {
+            content: [
+                {
+                    type: "text",
+                    text: `# File Content Scan Results\n\n**File:** ${fileName}\n**Project Name:** ${projectName}\n\n## Scan Results:\n\n\`\`\`json\n${JSON.stringify(results, null, 2)}\n\`\`\``,
+                },
+            ],
+        };
     }
+}
+function zipInMemory(entryName, content) {
+    return new Promise((resolve, reject) => {
+        const archive = archiver("zip", { zlib: { level: 9 } });
+        const chunks = [];
+        archive.on("data", (chunk) => chunks.push(chunk));
+        archive.on("end", () => resolve(Buffer.concat(chunks)));
+        archive.on("error", reject);
+        archive.append(content, { name: entryName });
+        void archive.finalize();
+    });
 }
 //# sourceMappingURL=server-core.js.map

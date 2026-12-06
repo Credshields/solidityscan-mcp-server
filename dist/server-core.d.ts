@@ -5,11 +5,19 @@ type RequestContext = {
     requestInfo?: unknown;
 };
 type ApiKeyResolver = (context?: RequestContext) => string | undefined;
+export type SolidityScanServerOptions = {
+    /**
+     * Expose tools that read the host filesystem (scan_local_directory).
+     * Only safe when the server runs on the user's own machine.
+     */
+    allowLocalFileTools?: boolean;
+};
 export declare class SolidityScanMCPServer {
     private server;
     private platformChainCache?;
     private apiKeyResolver?;
-    constructor();
+    private allowLocalFileTools;
+    constructor(options?: SolidityScanServerOptions);
     getServer(): Server<{
         method: string;
         params?: {
@@ -17,6 +25,9 @@ export declare class SolidityScanMCPServer {
             _meta?: {
                 [x: string]: unknown;
                 progressToken?: string | number | undefined;
+                "io.modelcontextprotocol/related-task"?: {
+                    taskId: string;
+                } | undefined;
             } | undefined;
         } | undefined;
     }, {
@@ -25,12 +36,20 @@ export declare class SolidityScanMCPServer {
             [x: string]: unknown;
             _meta?: {
                 [x: string]: unknown;
+                progressToken?: string | number | undefined;
+                "io.modelcontextprotocol/related-task"?: {
+                    taskId: string;
+                } | undefined;
             } | undefined;
         } | undefined;
     }, {
         [x: string]: unknown;
         _meta?: {
             [x: string]: unknown;
+            progressToken?: string | number | undefined;
+            "io.modelcontextprotocol/related-task"?: {
+                taskId: string;
+            } | undefined;
         } | undefined;
     }>;
     setApiKeyResolver(resolver: ApiKeyResolver): void;
