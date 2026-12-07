@@ -6,7 +6,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml ./
 
 # Install pnpm
-RUN npm install -g pnpm
+RUN npm install -g pnpm@9.15.9
 
 # Install dependencies (skip scripts for faster, more reliable builds)
 RUN pnpm install --frozen-lockfile --ignore-scripts
@@ -23,7 +23,7 @@ FROM node:20-alpine
 WORKDIR /app
 
 # Install pnpm
-RUN npm install -g pnpm
+RUN npm install -g pnpm@9.15.9
 
 # Copy package files
 COPY package.json pnpm-lock.yaml ./
