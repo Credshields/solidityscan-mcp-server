@@ -27,11 +27,13 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.23.0",
+    "archiver": "^6.0.2",
     "solidityscan": "0.2.3",
     "ws": "^8.18.0",
     "zod": "^4.0.17"
   },
   "devDependencies": {
+    "@types/archiver": "^6",
     "@types/node": "^24.2.1",
     "@types/ws": "^8.5.12",
     "tsx": "^4.0.0",

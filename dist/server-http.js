@@ -51,6 +51,10 @@ class WebSocketTransport {
         this.onclose?.();
     }
 }
+// Filesystem tools are only exposed when the HTTP server is reachable from this machine alone.
+function isLoopbackHost(host) {
+    return host === "localhost" || host === "::1" || host.startsWith("127.");
+}
 export class SolidityScanMCPHTTPServer {
     port;
     host;
@@ -212,7 +216,7 @@ export class SolidityScanMCPHTTPServer {
                 }
                 return;
             }
-            const newServer = new SolidityScanMCPServer();
+            const newServer = new SolidityScanMCPServer({ allowLocalFileTools: isLoopbackHost(this.host) });
             const resolverContext = { apiKey };
             newServer.setApiKeyResolver((context) => {
                 if (resolverContext.apiKey) {
@@ -274,7 +278,7 @@ export class SolidityScanMCPHTTPServer {
                 extra: { apiKey },
             }
             : undefined;
-        const newServer = new SolidityScanMCPServer();
+        const newServer = new SolidityScanMCPServer({ allowLocalFileTools: isLoopbackHost(this.host) });
         const resolverContext = { apiKey };
         newServer.setApiKeyResolver((context) => {
             if (resolverContext.apiKey) {
